@@ -1,106 +1,62 @@
 # AI Document Assistant
 
-PDF dokümanlarınızı yükleyip onlarla sohbet edebildiğiniz, **tamamen yerel modellerle çalışan**,
-çok kiracılı (multi-tenant) bir RAG (Retrieval-Augmented Generation) uygulaması. Sorularınıza
-yalnızca yüklediğiniz dokümanlara dayanarak cevap verir ve her iddianın hangi doküman, hangi
-sayfadan geldiğini kaynak olarak gösterir. Hiçbir doküman içeriği dış bir servise gönderilmez.
+**Chat with your PDFs, privately.** Upload documents, ask questions in plain language, and get
+answers that cite the exact document and page they came from.
 
-## Öne çıkanlar
+It is a full-stack Retrieval-Augmented Generation (RAG) app in which every model runs on your own
+machine through [Ollama](https://ollama.com), so your documents are never sent to an outside service.
 
-- **Kaynaklı cevaplar** – Her cevapta doküman, sayfa ve alıntı bazında atıf; yalnızca gerçekten
-  atıf yapılan kaynaklar gösterilir.
-- **Atıf denetimi** – Model iddiaları birebir kaynak alıntılarıyla kontrol edilir; kanıt yetersizse
-  uydurmak yerine kısmi cevap verilir.
-- **Hibrit arama** – pgvector ile anlamsal (cosine) arama + PostgreSQL Türkçe tam metin araması,
-  skor füzyonu ve isteğe bağlı yerel reranker.
-- **Sohbet bağlamı** – Takip soruları konuşma geçmişi kullanılarak bağımsız sorulara çevrilir.
-- **Karşılaştırma ve özet** – Karşılaştırma sorularında her taraf için ayrı arama; seçili PDF veya
-  klasör için bölüm bazlı özet.
-- **Akışlı cevap** – Server-Sent Events ile cevap yazıldıkça arayüzde görünür.
-- **Organizasyon izolasyonu** – Kullanıcılar yalnızca üyesi oldukları organizasyonun dokümanlarına
-  ve konuşmalarına erişir.
-- **Doküman yönetimi** – Klasörler, tekrar yükleme engeli (içerik hash'i), arka planda işleme,
-  başarısız dokümanı yeniden işleme.
-- **Güvenlik** – Parola politikası, giriş/kayıt rate limit'i, sunucu tarafında iptal edilen
-  bearer session token'ları.
+> The interface and the answers are in Turkish, and keyword search is tuned for Turkish text.
 
-## Nasıl çalışır?
+## Features
 
-### 1. Doküman indeksleme
+- **Cited answers**: every answer links back to the document, page and passage it relies on.
+- **Citation checking**: claims are compared with the source text. When the evidence is thin, you
+  get a partial answer instead of an invented one.
+- **Hybrid search**: vector similarity (pgvector) combined with PostgreSQL full-text search, plus an
+  optional local reranker.
+- **Summaries and comparisons**: each section is summarized after upload, so a summary covers the
+  whole document. Comparison questions search each side separately.
+- **Real conversations**: follow-up questions use the chat history, and answers stream as they are
+  written.
+- **Personal or team use**: sign up on your own or with an organization. Each workspace sees only
+  its own documents and chats.
+- **Document library**: folders, duplicate detection, background processing and retry on failure.
 
-```
-PDF yükleme ──► Dosya diske kaydedilir, doküman "processing" durumuna alınır
-                │  (arka plan görevi, tek seferde bir doküman)
-                ▼
-          pypdf ile sayfa sayfa metin çıkarma (sayfa numarası korunur)
-                ▼
-          LangChain recursive splitter ile chunk'lara bölme
-                ▼
-          Ollama bge-m3 ile 1024 boyutlu embedding (batch + retry)
-                ▼
-          PostgreSQL / pgvector'e chunk + embedding kaydı ──► "ready"
+## How it works
+
+```mermaid
+flowchart TB
+    subgraph Indexing
+        direction LR
+        A[PDF] --> B[Extract text<br/>page by page] --> C[Split into<br/>chunks] --> D[Embed<br/>BGE-M3]
+    end
+    subgraph Answering
+        direction LR
+        F[Question] --> G[Rewrite using<br/>chat history] --> H[Hybrid<br/>search] --> I[Generate answer<br/>Qwen3 8B] --> J[Check<br/>citations] --> K[Answer<br/>+ sources]
+    end
+    Indexing --> E[(PostgreSQL + pgvector)] --> Answering
 ```
 
-### 2. Soru-cevap (RAG akışı)
+Clear-cut questions take a fast path and stream right away. Ambiguous ones, comparisons, and drafts
+that fail the citation check go through a stricter verification step.
 
-```
-Soru ──► Sorgu yeniden yazma (konuşma geçmişiyle bağımsız soru)
-          ▼
-        Hibrit arama: vektör benzerliği + Türkçe tam metin, skor füzyonu
-          ▼
-        (opsiyonel) CPU reranker ile ilk adayları yeniden sıralama
-          ▼
-        Qwen3 8B ile kaynak numaralı cevap üretimi (SSE ile akışlı)
-          ▼
-        Atıf ve sayısal ifade kontrolü ─► gerekirse iddia/alıntı denetimi
-          ▼
-        Cevap + kaynaklar konuşmaya kaydedilir, arayüzde gösterilir
-```
+## Tech stack
 
-**Uyarlanabilir kalite:** İlk kaynak belirgin biçimde öne çıktığında hızlı yol kullanılır ve cevap
-yazıldıkça gösterilir. Kaynak belirsizse, soru karşılaştırma/özet ise veya taslaktaki atıflar
-kontrolü geçmezse model iddiaları alıntılarla ayrıca denetler.
-
-## Teknoloji yığını
-
-| Katman | Kullanılanlar |
+| Layer | Technologies |
 | --- | --- |
-| Backend | Python 3.13, FastAPI, Pydantic, Uvicorn |
-| Veritabanı | PostgreSQL 17, pgvector, SQLAlchemy 2 (async), asyncpg, Alembic |
-| AI / RAG | Ollama, BGE-M3 (embedding), Qwen3 8B (LLM), LangChain, pypdf |
-| Reranker (opsiyonel) | ONNX Runtime, Hugging Face tokenizers (CPU) |
-| Frontend | React 19, TypeScript, Vite, react-markdown |
-| Araçlar | Docker Compose, Pytest, Ruff |
+| Backend | Python 3.13, FastAPI, SQLAlchemy 2 (async), Alembic |
+| Database | PostgreSQL 17, pgvector |
+| AI | Ollama, Qwen3 8B, BGE-M3, LangChain, ONNX Runtime (optional reranker) |
+| Frontend | React 19, TypeScript, Vite |
+| Tooling | Docker Compose, Pytest, Ruff |
 
-## Proje yapısı
+## Quick start
 
-```
-apps/
-├── api/                    FastAPI backend
-│   ├── app/
-│   │   ├── api/routes/     HTTP endpoint'leri (auth, documents, folders, ask, search, ...)
-│   │   ├── services/       İş mantığı: PDF parse, chunking, embedding, retrieval, RAG, LLM
-│   │   ├── models/         SQLAlchemy modelleri
-│   │   ├── schemas/        Pydantic istek/cevap şemaları
-│   │   ├── tasks/          Arka plan doküman işleme
-│   │   └── core/           Ayarlar ve rate limit
-│   ├── alembic/            Veritabanı migration'ları
-│   ├── scripts/            Değerlendirme ve bakım script'leri
-│   └── tests/
-└── web/                    React + TypeScript arayüzü
-compose.yaml                PostgreSQL + API + arayüz konteynerleri
-start-local.cmd             Tek tıkla kurulum ve başlatma (Windows)
-```
+You only need [Docker Desktop](https://www.docker.com/products/docker-desktop/) and
+[Ollama](https://ollama.com). The first run downloads about 6 GB of models and takes a few minutes.
 
-## Kurulum
-
-### Hızlı başlangıç
-
-Yalnızca iki program gerekir: [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-ve [Ollama](https://ollama.com). Python, Node.js veya `.env` dosyası gerekmez.
-
-**Windows:** Projeyi indirip `start-local.cmd` dosyasına çift tıklayın. Script modelleri indirir,
-veritabanı + API + arayüzü başlatır ve tarayıcıda <http://127.0.0.1:5173> adresini açar.
+**Windows:** double-click `start-local.cmd`.
 
 **macOS / Linux:**
 
@@ -108,37 +64,60 @@ veritabanı + API + arayüzü başlatır ve tarayıcıda <http://127.0.0.1:5173>
 ollama pull bge-m3 && ollama pull qwen3:8b && docker compose up -d --build
 ```
 
-İlk çalıştırma modelleri (~6 GB) indirip imajları oluşturduğu için birkaç dakika sürer; sonraki
-açılışlar saniyeler içinde olur.
+Then open <http://127.0.0.1:5173>. The interactive API docs are at <http://127.0.0.1:8000/docs>.
 
-- Arayüz: <http://127.0.0.1:5173>
-- Swagger UI: <http://127.0.0.1:8000/docs>
+To stop the app, run `docker compose down`. Your documents and data are kept.
 
-PostgreSQL, API ve arayüz konteynerde çalışır; migration'lar açılışta otomatik uygulanır.
-Ollama host makinede kalır (GPU'yu doğrudan kullanır), API ona `host.docker.internal:11434`
-üzerinden bağlanır. Varsayılanları değiştirmek isterseniz `.env.example` dosyasını `.env` olarak
-kopyalayıp düzenleyin. Yüklenen PDF'ler `storage/` altında kalır. Durdurmak için
-`docker compose down`, loglar için `docker compose logs -f api`.
+## Configuration
 
-### Yerel geliştirme (hot reload)
+The defaults work out of the box. To change them, copy [`.env.example`](.env.example) to `.env`.
+The most useful settings:
 
-Yalnızca kod üzerinde çalışacaksanız gerekir. Gereksinimler: Python 3.13, Node.js, Docker
-Desktop ve Ollama. Önce `docker compose stop web api` ile konteyner sürümlerini durdurun.
+| Variable | Purpose |
+| --- | --- |
+| `OLLAMA_LLM_MODEL` | Model that writes the answers (`qwen3:8b`) |
+| `OLLAMA_EMBEDDING_NUM_GPU` | `0` runs embeddings on the CPU, recommended for 8 GB GPUs |
+| `RAG_ADAPTIVE_QUALITY` | `false` sends every question through full verification |
+| `RAG_SECTION_SUMMARIES` | Summarizes each section in the background after upload |
+| `RAG_RERANK_ENABLED` | Turns on the local reranker (see below) |
+| `MAX_UPLOAD_SIZE_MB` | Maximum PDF size (`10`) |
+
+<details>
+<summary><b>Enable the optional reranker</b></summary>
+
+The reranker reorders the top search results on the CPU when no source clearly stands out. Download
+its weights once:
+
+```bash
+docker compose run --rm --no-deps api python scripts/evaluate_retrieval.py --prepare-reranker
+```
+
+Then set `RAG_RERANK_ENABLED=true` in `.env` and run `docker compose up -d --build api`.
+
+</details>
+
+## Development
+
+<details>
+<summary><b>Run locally with hot reload</b></summary>
+
+Requires Python 3.13, Node.js, Docker Desktop and Ollama with both models pulled. The commands are
+for PowerShell.
 
 ```powershell
-py -V:3.13 -m venv .venv
-.venv\Scripts\activate.bat
-python -m pip install -e ".\apps\api[dev]"
-Copy-Item .env.example .env
-
-ollama pull bge-m3
-ollama pull qwen3:8b
+docker compose stop web api
 docker compose up -d db
+
+py -V:3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".\apps\api[dev]"
+Copy-Item .env.example .env   # skip if you already have one
+
 python -m alembic -c apps/api/alembic.ini upgrade head
 python -m uvicorn app.main:app --app-dir apps/api --reload
 ```
 
-İkinci terminalde:
+In a second terminal:
 
 ```powershell
 cd apps/web
@@ -146,105 +125,30 @@ npm install
 npm run dev
 ```
 
-`.env` Git'e eklenmez; içindeki PostgreSQL parolasını yalnızca yerel kullanım için değiştirin.
+</details>
 
-## Yapılandırma
-
-Tüm ayarlar `.env` üzerinden yapılır (bkz. [.env.example](.env.example)). Öne çıkanlar:
-
-| Değişken | Açıklama |
-| --- | --- |
-| `OLLAMA_EMBEDDING_MODEL` / `OLLAMA_LLM_MODEL` | Kullanılan modeller (`bge-m3`, `qwen3:8b`) |
-| `OLLAMA_EMBEDDING_NUM_GPU` | `0` = embedding CPU'da; 8 GB GPU'da LLM ile birlikte sığması için önerilir |
-| `RETRIEVAL_MIN_SIMILARITY` | Vektör aramasında minimum benzerlik eşiği |
-| `RAG_ADAPTIVE_QUALITY` | `false` her soruda kapsamlı (denetimli) akışı kullanır |
-| `RAG_VERIFY_CITATIONS` | Ek iddia/alıntı denetimini açar/kapatır |
-| `RAG_COMPLEX_QUESTIONS` | Karşılaştırma ve özet akışlarını açar/kapatır |
-| `RAG_RERANK_ENABLED` | Yerel reranker'ı etkinleştirir (önce model hazırlanmalı) |
-| `MAX_UPLOAD_SIZE_MB` | Maksimum PDF boyutu |
-
-### Opsiyonel reranker
-
-Uyarlanabilir akışta ilk kaynak belirgin değilse hibrit aramanın ilk 8 adayını CPU'da yeniden
-sıralar. Ağırlıklar bir kez indirilir ve `storage/model-cache/` altında kalır; doküman içeriği
-yerelde işlenir. Model hazır değilse hibrit sıralama kullanılır, yeniden indeksleme gerekmez.
+<details>
+<summary><b>Tests and evaluation</b></summary>
 
 ```powershell
-python -m pip install -e ".\apps\api[rerank]"
-python apps/api/scripts/evaluate_retrieval.py --prepare-reranker
-python apps/api/scripts/evaluate_retrieval.py --compare-reranker
-```
-
-Docker imajı reranker bağımlılıklarını içerir; ağırlıkları
-`docker compose run --rm --no-deps api python scripts/evaluate_retrieval.py --prepare-reranker`
-ile hazırlayıp `.env` içine `RAG_RERANK_ENABLED=true` yazın ve
-`docker compose up -d --build api` çalıştırın.
-
-## API
-
-Tüm organizasyon endpoint'leri `Authorization: Bearer <token>` ve organizasyon üyeliği gerektirir.
-Tam liste ve şemalar için Swagger UI: `/docs`.
-
-| Yöntem | Yol | Amaç |
-| --- | --- | --- |
-| `GET` | `/health`, `/readiness`, `/ai/readiness` | API, PostgreSQL ve Ollama/model kontrolleri |
-| `POST` | `/auth/register`, `/auth/login`, `/auth/logout` | Kayıt, giriş, oturum kapatma |
-| `GET` | `/auth/me` | Giriş yapan kullanıcı |
-| `POST` / `GET` | `/organizations/{org}/documents` | PDF yükleme / listeleme |
-| `GET` / `PATCH` / `DELETE` | `/organizations/{org}/documents/{id}` | Doküman detayı / güncelleme / silme |
-| `GET` | `/organizations/{org}/documents/{id}/file` | PDF dosyasını görüntüleme |
-| `POST` | `/organizations/{org}/documents/{id}/retry` | Başarısız dokümanı yeniden işleme |
-| `GET` / `POST` / `DELETE` | `/organizations/{org}/folders` | Klasör yönetimi |
-| `POST` | `/organizations/{org}/search` | Semantik chunk araması |
-| `POST` | `/organizations/{org}/ask` | Kaynaklı RAG cevabı |
-| `POST` | `/organizations/{org}/ask/stream` | Kaynaklı RAG cevabı (SSE, akışlı) |
-| `POST` / `GET` | `/organizations/{org}/conversations` | Konuşma oluşturma / listeleme |
-| `GET` / `PATCH` / `DELETE` | `/organizations/{org}/conversations/{id}` | Konuşma detayı / yeniden adlandırma / silme |
-| `PUT` | `/organizations/{org}/conversations/{id}/documents` | Konuşmanın doküman kapsamını belirleme |
-| `PUT` | `/organizations/{org}/conversations/{id}/messages/{msg}/feedback` | Cevaba 👍/👎 |
-
-Örnek istek:
-
-```json
-{
-  "question": "Projenin mimarisi nasıldır?",
-  "limit": 5,
-  "conversation_id": null
-}
-```
-
-## Test ve kalite
-
-```powershell
-python -m ruff format --check apps/api
 python -m ruff check apps/api
-python -m pytest apps/api/tests -v
-cd apps/web; npm run build
+python -m pytest apps/api/tests
 ```
 
-### Retrieval ve cevap değerlendirmesi
+`apps/api/scripts/evaluate_retrieval.py` measures search and answer quality against your own test
+cases. The case format is described at the top of the script.
 
-Arama ayarlarını (benzerlik eşiği, ağırlıklar, chunk biçimi) değiştirmeden önce ve sonra ölçün:
+</details>
 
-```powershell
-python apps/api/scripts/evaluate_retrieval.py
-python apps/api/scripts/evaluate_retrieval.py --answers --case 1 --case 2
+```
+apps/api      FastAPI backend: routes, services, models, migrations, tests
+apps/web      React + TypeScript interface
+compose.yaml  PostgreSQL, API and web containers
 ```
 
-Vakalar `storage/eval/retrieval_cases.json` altında durur (biçim script'in başında) ve özel
-doküman içeriği taşıdığı için Git'e eklenmez. `expected` herhangi bir doğru sayfayı,
-`required_sources` tamamı gerekli kaynak gruplarını, `answer_contains` beklenen ifadeleri belirtir.
+## Roadmap
 
-Diğer script'ler:
-
-- `scripts/reembed_documents.py` – Embedding girdisi biçimi değişince mevcut chunk'ları kaynak
-  geçmişini bozmadan yeniden embed eder.
-- `scripts/export_feedback.py` – Arayüzdeki 👍/👎 oylarını aday değerlendirme vakası olarak
-  `storage/eval/feedback_cases.json`'a aktarır.
-
-## Yol haritası
-
-- Üyelik daveti ve organizasyon yönetimi
-- Kalıcı background worker / job queue
-- Taranmış PDF'ler için OCR ve gelişmiş PDF güvenlik kontrolleri
-- Gözlemlenebilirlik ve production dağıtımı
+- Member invitations and organization management
+- Persistent job queue for background work
+- OCR for scanned PDFs
+- Observability and production deployment
